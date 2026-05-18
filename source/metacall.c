@@ -15,79 +15,95 @@ int load_normal_executable() {
     plthook_t *plthook_node_loader;
     dyn_handle_t libnode2, node_loader;
 
-    printf("METACALL load from normal executable\n");
+    printf("\n");
+    printf("############################################################\n");
+    printf("# SCENARIO: Normal Executable (not running inside Node.js) #\n");
+    printf("############################################################\n");
+    printf("\n");
+    printf("[STEP 1] We are a normal program, NOT node.exe.\n");
+    printf("         MetaCall needs to use Node.js, so it must load libnode2\n");
+    printf("         (which simulates the real libnode / Node.js library).\n\n");
 
-    // Load NodeJS Loader dependency (libnode2)
+    printf("[STEP 2] Loading libnode2 (the runtime library) dynamically...\n");
     if (dyn_open(DYN_LIBRARY_PATH("./", "libnode2"), RTLD_GLOBAL | RTLD_LAZY, &libnode2) != 0) {
         return 1;
     }
+    printf("         SUCCESS: libnode2 loaded.\n\n");
 
-    // Load NodeJS Loader
+    printf("[STEP 3] Loading node_loader (the MetaCall plugin that uses libnode2)...\n");
+    printf("         IMPORTANT: node_loader was compiled WITHOUT linking to libnode2!\n");
+    printf("         So right now, node_loader's string_function() points to NOTHING.\n");
     if (dyn_open(DYN_LIBRARY_PATH("./", "node_loader"), RTLD_GLOBAL | RTLD_LAZY, &node_loader) != 0) {
         return 2;
     }
+    printf("         SUCCESS: node_loader loaded (but its symbols are unresolved).\n\n");
 
-    // Load NodeJS Loader symbol
     if (dyn_sym(node_loader, "node_loader", (void (**)(void))&node_loader_fp) != 0) {
         return 3;
     }
 
-    // In windows, we must relink node_loader dependencies to libnode2, it should work with
-    // MacOs and Linux by default, but even that I prefer to be truly sure
-
-    // Get all symbols of libnode (TODO: Here we should list all symbols of each dependency library
-    // and store all of them in the hash map, this must be cross-platform)
+    printf("[STEP 4] Getting function pointers from libnode2 to use for hooking...\n");
     assert(dyn_sym(libnode2, "string_function", (void (**)(void))&string_fp) == 0);
+    printf("         Found string_function at address: %p\n", (void*)string_fp);
     assert(strcmp("libnode2", string_fp()) == 0);
     assert(dyn_sym(libnode2, "string_function2", (void (**)(void))&string_fp2) == 0);
+    printf("         Found string_function2 at address: %p\n", (void*)string_fp2);
     assert(strcmp("libnode2", string_fp2()) == 0);
+    printf("         Both functions confirmed working.\n\n");
 
-    // Patch the node_loader
+    printf("[STEP 5] NOW THE KEY PART: PLT Hooking!\n");
+    printf("         We open node_loader's PLT (Procedure Linkage Table).\n");
+    printf("         We're going to MANUALLY fill the entries to point to libnode2.\n\n");
     {
         if (plthook_open_by_handle(&plthook_node_loader, node_loader) != 0) {
             printf("plthook_open error: %s\n", plthook_error());
             return -1;
         }
 
-        // Get all the symbols of node_loader
         unsigned int pos = 0;
         const char *name;
         void **addr;
 
+        printf("         Walking through node_loader's PLT entries:\n");
+        printf("         ------------------------------------------\n");
         while (plthook_enum(plthook_node_loader, &pos, &name, &addr) == 0) {
-            printf("NORMAL EXECUTABLE enum symbols node_loader (%d): %s -> %p\n", pos, name, addr);
-            // Compare symbols from node_loader against the available symbols (of libnode, but this will
-            // be done for each library dependency of node_loader)
+            printf("         PLT[%2d]: %-25s -> GOT addr: %p\n", pos, name, addr);
             if (strcmp("string_function", name) == 0) {
-                // Link the node_loader "string_function" to the function pointer string_function of libnode2
+                printf("                  ^^^ MATCH! Replacing with libnode2's version (%p)\n", (void*)string_fp);
                 if (plthook_replace(plthook_node_loader, "string_function", (void*)string_fp, (void**)NULL) != 0) {
                     printf("plthook_replace error: %s\n", plthook_error());
                     plthook_close(plthook_node_loader);
                     return -1;
                 }
+                printf("                  HOOKED SUCCESSFULLY!\n");
             }
             if (strcmp("string_function2", name) == 0) {
-                // Link the node_loader "string_function2" to the function pointer string_function of libnode2
+                printf("                  ^^^ MATCH! Replacing with libnode2's version (%p)\n", (void*)string_fp2);
                 if (plthook_replace(plthook_node_loader, "string_function2", (void*)string_fp2, (void**)NULL) != 0) {
                     printf("plthook_replace error: %s\n", plthook_error());
                     plthook_close(plthook_node_loader);
                     return -1;
                 }
+                printf("                  HOOKED SUCCESSFULLY!\n");
             }
-            // Continue for all symbols...
-            // We should have a hash map of all the symbols of each library dependency of node_loader
         }
+        printf("         ------------------------------------------\n\n");
     }
 
-    // Execute the code
+    printf("[STEP 6] Now let's TEST it! Calling node_loader()...\n");
+    printf("         node_loader will internally call string_function().\n");
+    printf("         Thanks to our PLT hook, it will call libnode2's version.\n");
     char *str = node_loader_fp();
-    printf("NORMAL EXECUTABLE executing string_function from: %s\n", str);
+    printf("[STEP 7] RESULT: node_loader returned: \"%s\"\n", str);
     assert(strcmp(str, "libnode2") == 0);
+    printf("         ASSERTION PASSED: Got \"libnode2\" as expected!\n\n");
 
-    // Destroy everything
+    printf("[STEP 8] Cleaning up.\n");
     plthook_close(plthook_node_loader);
     dyn_close(node_loader);
     dyn_close(libnode2);
+    printf("         Done!\n");
+    printf("############################################################\n\n");
 
     return 0;
 }
@@ -96,87 +112,79 @@ int load_node_dynamic(void) {
     plthook_t *plthook_node_loader;
     dyn_handle_t libnode, node_loader;
 
-    printf("METACALL load from node compiled dynamically to libnode\n");
+    printf("\n");
+    printf("############################################################\n");
+    printf("# SCENARIO: Node.js compiled DYNAMICALLY (with libnode.so) #\n");
+    printf("############################################################\n");
+    printf("\n");
+    printf("[STEP 1] We are running INSIDE node.exe, built with a SHARED libnode.\n");
+    printf("         The Node.js runtime is ALREADY running.\n");
+    printf("         PROBLEM: Loading another libnode = TWO runtimes = CRASH!\n");
+    printf("         SOLUTION: Reuse the EXISTING libnode.\n\n");
 
-    // TODO: Here it is not implemented, but we should get all the dependencies of the current process
-    // List all the loaded libraries and try to find each of the dependencies list of the node_loader
-    // on that list of loaded libraries.
-    // So for example if node.exe is linked against libnode, and we have libnode in the configuration
-    // dependency list, then we get the node.exe libnode reference and link node_loader to it.
-
-    // Load node.exe dependency (libnode)
+    printf("[STEP 2] Getting handle to the ALREADY LOADED libnode...\n");
     if (dyn_open(DYN_LIBRARY_PATH("./", "libnode"), RTLD_GLOBAL | RTLD_LAZY, &libnode) != 0) {
         return 1;
     }
+    printf("         Got libnode handle.\n\n");
 
-    // Load NodeJS Loader
+    printf("[STEP 3] Loading node_loader plugin (NOT linked to any libnode)...\n");
     if (dyn_open(DYN_LIBRARY_PATH("./", "node_loader"), RTLD_GLOBAL | RTLD_LAZY, &node_loader) != 0) {
         return 2;
     }
+    printf("         node_loader loaded with unresolved symbols.\n\n");
 
-    // Load NodeJS Loader symbol
     if (dyn_sym(node_loader, "node_loader", (void (**)(void))&node_loader_fp) != 0) {
         return 3;
     }
 
-    // In windows, we must relink node_loader dependencies to libnode, it should work with
-    // MacOs and Linux by default, but even that I prefer to be truly sure
-
-    // Get all symbols of libnode (TODO: Here we should list all symbols of each dependency library
-    // and store all of them in the hash map, this must be cross-platform)
+    printf("[STEP 4] Getting string_function from node.exe's libnode...\n");
     assert(dyn_sym(libnode, "string_function", (void (**)(void))&string_fp) == 0);
+    printf("         Found at: %p, returns: \"%s\"\n", (void*)string_fp, string_fp());
     assert(strcmp("node-dynamic", string_fp()) == 0);
+    printf("         (Note: this libnode does NOT have string_function2 --\n");
+    printf("          different API version, showing hooking is flexible.)\n\n");
 
-    // We simulate another version of libnode here, it won't have "string_function2" because they have diffent APIs
-    // assert(dyn_sym(libnode, "string_function2", (void (**)(void))&string_fp2) == 0);
-
-    // Patch the node_loader
+    printf("[STEP 5] PLT Hooking: Redirecting node_loader to node.exe's libnode...\n\n");
     {
         if (plthook_open_by_handle(&plthook_node_loader, node_loader) != 0) {
             printf("plthook_open error: %s\n", plthook_error());
             return -1;
         }
 
-        // Get all the symbols of node_loader
         unsigned int pos = 0;
         const char *name;
         void **addr;
 
+        printf("         Walking node_loader's PLT entries:\n");
+        printf("         ------------------------------------------\n");
         while (plthook_enum(plthook_node_loader, &pos, &name, &addr) == 0) {
-            printf("NODE DYNAMIC enum symbols node_loader (%d): %s -> %p\n", pos, name, addr);
-            // Compare symbols from node_loader against the available symbols (of libnode, but this will
-            // be done for each library dependency of node_loader)
+            printf("         PLT[%2d]: %-25s -> GOT addr: %p\n", pos, name, addr);
             if (strcmp("string_function", name) == 0) {
-                // Link the node_loader "string_function" to the function pointer string_function of libnode
+                printf("                  ^^^ MATCH! Hooking to node.exe's libnode (%p)\n", (void*)string_fp);
                 if (plthook_replace(plthook_node_loader, "string_function", (void*)string_fp, (void**)NULL) != 0) {
                     printf("plthook_replace error: %s\n", plthook_error());
                     plthook_close(plthook_node_loader);
                     return -1;
                 }
+                printf("                  HOOKED!\n");
             }
-            // We simulate another version of libnode here, it won't have "string_function2" because they have diffent APIs
-            // if (strcmp("string_function2", name) == 0) {
-            //     // Link the node_loader "string_function2" to the function pointer string_function of libnode
-            //     if (plthook_replace(plthook_node_loader, "string_function2", (void*)string_fp2, (void**)NULL) != 0) {
-            //         printf("plthook_replace error: %s\n", plthook_error());
-            //         plthook_close(plthook_node_loader);
-            //         return -1;
-            //     }
-            // }
-            // Continue for all symbols...
-            // We should have a hash map of all the symbols of each library dependency of node_loader
         }
+        printf("         ------------------------------------------\n\n");
     }
 
-    // Execute the code
+    printf("[STEP 6] Testing: calling node_loader()...\n");
     char *str = node_loader_fp();
-    printf("NODE DYNAMIC executing string_function from: %s\n", str);
+    printf("[STEP 7] RESULT: \"%s\"\n", str);
     assert(strcmp(str, "node-dynamic") == 0);
+    printf("         ASSERTION PASSED! Reused existing runtime, no crash!\n\n");
 
-    // Destroy everything
+    printf("[STEP 8] Cleaning up.\n");
     plthook_close(plthook_node_loader);
     dyn_close(node_loader);
     dyn_close(libnode);
+    printf("         Done!\n");
+    printf("############################################################\n\n");
 
     return 0;
 }
@@ -185,95 +193,82 @@ int load_node_static(char *(*string_function_static)(void)) {
     plthook_t *plthook_node_loader;
     dyn_handle_t current_process, node_loader;
 
-    // TODO: In theory we should test linking against libmetacall.a, but I think there won't be
-    // difference if we just define the function in the same executable)
-    printf("METACALL load from node compiled statically (the functions are in the executable)\n");
+    printf("\n");
+    printf("############################################################\n");
+    printf("# SCENARIO: Node.js compiled STATICALLY (libnode baked in) #\n");
+    printf("############################################################\n");
+    printf("\n");
+    printf("[STEP 1] We are running INSIDE node.exe, but libnode is compiled\n");
+    printf("         STATICALLY into the executable. No separate libnode.so.\n");
+    printf("         PROBLEM: node_loader needs string_function() but there's\n");
+    printf("         no library to load — it lives inside node.exe itself!\n");
+    printf("         SOLUTION: Hook node_loader to point at the CURRENT PROCESS.\n\n");
 
     dyn_symbol_info(string_function_static);
 
-    // TODO: Here it is not implemented, but we should get all the dependencies of the current process
-    // List all the loaded libraries and try to find each of the dependencies list of the node_loader
-    // on that list of loaded libraries.
-    // So for example if node.exe is linked statically against libnode, and we do not find any,
-    // we should link against the current process
-
-    // In fact maybe it would be interesting to define a priority, maybe we can try to link first against
-    // the current process and if we do not find the symbol, then try to link against the hash map generated
-    // from the match of listing the executable dependencies and the dependency list in the configuration
-
-    // Get handle of current process
+    printf("[STEP 2] Getting handle to the CURRENT PROCESS (node.exe itself)...\n");
+    printf("         dlopen(NULL) gives us a handle to our own executable.\n");
     current_process = dyn_current_process_handle();
+    printf("         Got process handle.\n\n");
 
-    // Load NodeJS Loader
+    printf("[STEP 3] Loading node_loader plugin...\n");
     if (dyn_open(DYN_LIBRARY_PATH("./", "node_loader"), RTLD_GLOBAL | RTLD_LAZY, &node_loader) != 0) {
         return 2;
     }
+    printf("         node_loader loaded (symbols still unresolved).\n\n");
 
-    // Load NodeJS Loader symbol
     if (dyn_sym(node_loader, "node_loader", (void (**)(void))&node_loader_fp) != 0) {
         return 3;
     }
 
-    // In windows, we must relink node_loader dependencies to current process, it should work with
-    // MacOs and Linux by default, but even that I prefer to be truly sure
-
-    // Get all symbols of current_process (TODO: Here we should list all symbols of each dependency library
-    // and store all of them in the hash map, this must be cross-platform)
-    // TODO: Review this in MacOS https://github.com/jslegendre/libSymRez
+    printf("[STEP 4] Looking up string_function in the CURRENT PROCESS...\n");
     assert(dyn_sym(current_process, "string_function", (void (**)(void))&string_fp) == 0);
-    printf("string_function: %p == %p\n", string_function_static, string_fp);
+    printf("         Found at: %p\n", (void*)string_fp);
+    printf("         Direct pointer from main: %p\n", (void*)string_function_static);
     assert(string_function_static == string_fp);
+    printf("         They match! Same function, found via dlsym(NULL, ...).\n");
     assert(strcmp("node-static", string_fp()) == 0);
+    printf("         Returns \"node-static\" as expected.\n\n");
 
-    // We simulate another version of libnode here, it won't have "string_function2" because they have diffent APIs
-    // assert(dyn_sym(current_process, "string_function2", (void (**)(void))&string_fp2) == 0);
-
-    // Patch the node_loader
+    printf("[STEP 5] PLT Hooking: Redirecting node_loader to process symbols...\n\n");
     {
         if (plthook_open_by_handle(&plthook_node_loader, node_loader) != 0) {
             printf("plthook_open error: %s\n", plthook_error());
             return -1;
         }
 
-        // Get all the symbols of node_loader
         unsigned int pos = 0;
         const char *name;
         void **addr;
 
+        printf("         Walking node_loader's PLT entries:\n");
+        printf("         ------------------------------------------\n");
         while (plthook_enum(plthook_node_loader, &pos, &name, &addr) == 0) {
-            printf("NODE STATIC enum symbols node_loader (%d): %s -> %p\n", pos, name, addr);
-            // Compare symbols from node_loader against the available symbols (of current_process, but this will
-            // be done for each library dependency of node_loader)
+            printf("         PLT[%2d]: %-25s -> GOT addr: %p\n", pos, name, addr);
             if (strcmp("string_function", name) == 0) {
-                // Link the node_loader "string_function" to the function pointer string_function of current_process
+                printf("                  ^^^ MATCH! Hooking to current process (%p)\n", (void*)string_fp);
                 if (plthook_replace(plthook_node_loader, "string_function", (void*)string_fp, (void**)NULL) != 0) {
                     printf("plthook_replace error: %s\n", plthook_error());
                     plthook_close(plthook_node_loader);
                     return -1;
                 }
+                printf("                  HOOKED!\n");
             }
-            // We simulate another version of current_process here, it won't have "string_function2" because they have diffent APIs
-            // if (strcmp("string_function2", name) == 0) {
-            //     // Link the node_loader "string_function2" to the function pointer string_function of current_process
-            //     if (plthook_replace(plthook_node_loader, "string_function2", (void*)string_fp2, (void**)NULL) != 0) {
-            //         printf("plthook_replace error: %s\n", plthook_error());
-            //         plthook_close(plthook_node_loader);
-            //         return -1;
-            //     }
-            // }
-            // Continue for all symbols...
-            // We should have a hash map of all the symbols of each library dependency of node_loader
         }
+        printf("         ------------------------------------------\n\n");
     }
 
-    // Execute the code
+    printf("[STEP 6] Testing: calling node_loader()...\n");
     char *str = node_loader_fp();
-    printf("NODE STATIC executing string_function from: %s\n", str);
+    printf("[STEP 7] RESULT: \"%s\"\n", str);
     assert(strcmp(str, "node-static") == 0);
+    printf("         ASSERTION PASSED! Used function baked into node.exe!\n\n");
 
-    // Destroy everything
+    printf("[STEP 8] Cleaning up.\n");
     plthook_close(plthook_node_loader);
     dyn_close(node_loader);
+    printf("         Done!\n");
+    printf("############################################################\n\n");
 
     return 0;
 }
